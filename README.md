@@ -32,3 +32,7 @@ Config (`config.json`): `socketPath` (the instance's `data/ncl.sock`), `credenti
 ## Tests
 
 `npm test` (Node 24). The server tests run the whole stack against a fake `ncl` socket.
+
+## Edit mode
+
+The page opens **read-only**. The "Edit mode" button asks for a fresh authenticator code (a newer one than the code that logged you in, so a code that was seen or logged cannot be reused), then allows changes for `editMinutes` (default 10, at most 30) or until you leave edit mode or log out. The server enforces this for every request that changes anything; the button only shows the state. Entering, leaving and refused attempts are in the audit log.

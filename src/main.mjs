@@ -11,6 +11,7 @@ import { loadCredentials } from "./credentials.mjs";
 export function validateConfig(raw) {
   const c = { bind: "127.0.0.1", port: 8480, ...raw };
   for (const k of ["socketPath", "credentialsFile", "auditFile"]) if (typeof c[k] !== "string" || !c[k].startsWith("/")) throw new Error(`config.${k} must be an absolute path`);
+  if (c.editMinutes !== undefined && (!Number.isInteger(c.editMinutes) || c.editMinutes < 1 || c.editMinutes > 30)) throw new Error("config.editMinutes must be 1 to 30");
   if (!Number.isInteger(c.port) || c.port < 1 || c.port > 65535) throw new Error("config.port must be a port number");
   if (!Array.isArray(c.allowedHosts) || !c.allowedHosts.length || c.allowedHosts.some((h) => typeof h !== "string" || !/^[a-z0-9.\-]+(:\d+)?$/i.test(h))) throw new Error("config.allowedHosts must list the host names (with port) the page answers to");
   if (!["127.0.0.1", "::1", "localhost"].includes(c.bind) && c.allowPublicBind !== true) throw new Error("config.bind is not loopback; set allowPublicBind: true only behind TLS and a firewall rule you have decided on");

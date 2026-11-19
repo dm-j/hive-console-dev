@@ -104,3 +104,16 @@ test("totp probe: matches within a step, reports drift, ignores replay, rejects 
   assert.equal(probeTotp(secret, hotp(secret, step + 5), { now }).ok, false);
   assert.equal(probeTotp(secret, "12345", { now }).ok, false);
 });
+
+test("sessions: edit mode is off at login, expires on its own, can be left, and ends with the session", () => {
+  let t = 1_000_000;
+  const s = new SessionStore({ now: () => t });
+  const { id } = s.create("u");
+  assert.equal(s.editActive(id), false);
+  s.enterEdit(id, 10 * 60_000);
+  assert.equal(s.editActive(id), true);
+  t += 9 * 60_000; assert.equal(s.editActive(id), true);
+  t += 2 * 60_000; assert.equal(s.editActive(id), false);                      // expired by itself (and still logged in: idle timeout is 15 min)
+  s.enterEdit(id, 60_000); s.leaveEdit(id); assert.equal(s.editActive(id), false);
+  s.enterEdit(id, 60_000); s.destroy(id); assert.equal(s.editActive(id), false);
+});

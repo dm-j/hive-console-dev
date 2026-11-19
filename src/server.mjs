@@ -30,6 +30,7 @@ const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && Object.hasO
 export function createServer({ config, ncl, sessions, guard, audit, now = Date.now }) {
   const insecure = config.insecureCookies === true;
   const cookieName = insecure ? "hive_session" : "__Host-hive_session";
+  const editMs = Math.min(Math.max(Number(config.editMinutes ?? 10), 1), 30) * 60_000;      // how long edit mode lasts; never more than 30 minutes
   const allowedHosts = new Set(config.allowedHosts.map((h) => h.toLowerCase()));
   const ui = Object.fromEntries(Object.entries(STATIC).map(([u, [f, t]]) => [u, { body: fs.readFileSync(path.join(config.uiDir ?? path.join(HERE, "../ui"), f)), type: t }]));
 
@@ -82,7 +83,7 @@ export function createServer({ config, ncl, sessions, guard, audit, now = Date.n
         if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return send(res, 415, { error: "json only" });
       }
 
-      if (url.pathname === "/api/session" && isGet) return send(res, 200, { authenticated: !!sess, csrf: sess?.csrf, user: sess?.user, instance: config.instanceName ?? "" });
+      if (url.pathname === "/api/session" && isGet) return send(res, 200, { authenticated: !!sess, csrf: sess?.csrf, user: sess?.user, instance: config.instanceName ?? "", edit: { active: (sess?.editLeftMs ?? 0) > 0, secondsLeft: Math.ceil((sess?.editLeftMs ?? 0) / 1000) } });
 
       if (url.pathname === "/api/login" && req.method === "POST") {
         const wait = guard.wait();
@@ -106,6 +107,26 @@ export function createServer({ config, ncl, sessions, guard, audit, now = Date.n
         sessions.destroy(sid); audit.record("logout", { user: sess.user });
         return send(res, 200, { ok: true }, { "set-cookie": setCookie("", 0) });
       }
+      // Edit mode. Read-only is the default. Entering it needs a fresh authenticator code (a step newer than the one that logged in, so a
+      // shoulder-surfed or logged code is useless), lasts editMinutes, and ends on request, on expiry or on logout.
+      if (url.pathname === "/api/edit" && req.method === "POST") {
+        const wait = guard.wait();
+        if (wait > 0) return send(res, 429, { error: "Too many attempts. Wait and try again." }, { "retry-after": String(Math.ceil(wait / 1000)) });
+        const body = await readJson(req);
+        const cred = loadCredentials(config.credentialsFile);
+        const t = verifyTotp(cred.totpSecret, String(body.code ?? ""), { now: now(), lastStep: cred.lastTotpStep });
+        if (!t.ok) { guard.fail(); audit.record("edit.fail", { user: sess.user }); return send(res, 401, { error: "That code was not accepted. Wait for the next one." }); }
+        guard.succeed();
+        saveCredentials(config.credentialsFile, { ...cred, lastTotpStep: t.step });
+        sessions.markStepUp(sid); sessions.enterEdit(sid, editMs);
+        audit.record("edit.enter", { user: sess.user, minutes: editMs / 60_000 });
+        return send(res, 200, { ok: true, secondsLeft: Math.floor(editMs / 1000) });
+      }
+      if (url.pathname === "/api/edit/leave" && req.method === "POST") { sessions.leaveEdit(sid); audit.record("edit.leave", { user: sess.user }); return send(res, 200, { ok: true }); }
+      // The rule that makes the mode real: any other request that changes something is refused unless edit mode is on (checked here, on the
+      // server, for every present and future change endpoint).
+      if (!isGet && url.pathname !== "/api/logout" && !sessions.editActive(sid)) { audit.record("edit.refused", { user: sess.user, path: url.pathname }); return send(res, 403, { error: "Edit mode is off." }); }
+
       if (url.pathname === "/api/groups" && isGet) return send(res, 200, { groups: await groupsView() });
       if (url.pathname === "/api/audit" && isGet) return send(res, 200, { events: tail(config.auditFile, 50).map((e) => pick(e, ["seq", "ts", "event", "user", "group"])) });
       return send(res, 404, { error: "not found" });

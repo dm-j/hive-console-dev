@@ -166,3 +166,29 @@ test("credentials: a group- or world-readable file is refused", () => {
   fs.chmodSync(f, 0o644);
   assert.throws(() => loadCredentials(f), /chmod 600/);
 });
+
+test("edit mode: off by default; changes refused on the server; a fresh code turns it on, for a limited time; replay and logout end it", async () => {
+  const w = await world();
+  const { cookie, csrf } = await w.login();
+  const h = { ...w.origin, cookie, "x-csrf-token": csrf };
+  const s0 = await w.req("GET", "/api/session", { headers: { cookie } });
+  assert.equal(s0.body.edit.active, false);
+  const refused = await w.req("POST", "/api/anything", { body: {}, headers: h });                 // any change endpoint, present or future
+  assert.equal(refused.status, 403); assert.match(refused.body.error, /Edit mode is off/);
+  const same = await w.req("POST", "/api/edit", { body: { code: w.code() }, headers: h });          // the code that logged in is spent
+  assert.equal(same.status, 401);
+  const wrong = await w.req("POST", "/api/edit", { body: { code: "000000" }, headers: h });
+  assert.equal(wrong.status, 401);
+  assert.equal((await w.req("POST", "/api/edit", { body: {}, headers: { ...w.origin, cookie } })).status, 403);   // no CSRF token
+  const verifyAhead = hotp(loadCredentials(w.credentialsFile).totpSecret, Math.floor(NOW / 30000) + 1);   // the next step's code (within the window)
+  const on = await w.req("POST", "/api/edit", { body: { code: verifyAhead }, headers: h });
+  assert.equal(on.status, 200);
+  assert.ok(on.body.secondsLeft > 0 && on.body.secondsLeft <= 1800);
+  assert.equal((await w.req("GET", "/api/session", { headers: { cookie } })).body.edit.active, true);
+  assert.equal((await w.req("POST", "/api/anything", { body: {}, headers: h })).status, 404);      // now it reaches routing (no such endpoint)
+  const replay = await w.req("POST", "/api/edit", { body: { code: verifyAhead }, headers: h });
+  assert.equal(replay.status, 401);
+  assert.equal((await w.req("POST", "/api/edit/leave", { body: {}, headers: h })).status, 200);
+  assert.equal((await w.req("POST", "/api/anything", { body: {}, headers: h })).status, 403);
+  assert.equal(verifyAudit(w.auditFile).ok, true);
+});
