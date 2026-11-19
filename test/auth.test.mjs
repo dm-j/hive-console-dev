@@ -94,3 +94,13 @@ test("audit: chained, append only, tamper evident, tail", () => {
   fs.writeFileSync(f, [lines[0], ...lines.slice(2)].join("\n") + "\n");
   assert.equal(verifyAudit(f).ok, false);                                     // a deleted line breaks the chain too
 });
+
+test("totp probe: matches within a step, reports drift, ignores replay, rejects junk", async () => {
+  const { probeTotp } = await import("../src/auth/totp.mjs");
+  const secret = newSecret(), now = 1_700_000_000_000, step = Math.floor(now / 30000);
+  assert.deepEqual(probeTotp(secret, hotp(secret, step), { now }), { ok: true, offset: 0 });
+  assert.deepEqual(probeTotp(secret, hotp(secret, step), { now }), { ok: true, offset: 0 });     // no replay state: testing never burns a code
+  assert.deepEqual(probeTotp(secret, hotp(secret, step - 1), { now }), { ok: true, offset: -1 });
+  assert.equal(probeTotp(secret, hotp(secret, step + 5), { now }).ok, false);
+  assert.equal(probeTotp(secret, "12345", { now }).ok, false);
+});

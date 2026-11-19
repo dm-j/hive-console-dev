@@ -57,5 +57,18 @@ export function verifyTotp(secretB32, code, { now = Date.now(), lastStep = -1, w
   return { ok: true, step: found };
 }
 
+/**
+ * For the operator's CLI check: does this code match the secret now (within the window)? Unlike verifyTotp it ignores replay state and
+ * stores nothing, so testing an enrolment never uses up a code. `offset` is how many 30 s steps the phone is from the host clock.
+ */
+export function probeTotp(secretB32, code, { now = Date.now(), window = 1 } = {}) {
+  if (typeof code !== "string" || !/^\d{6}$/.test(code.trim())) return { ok: false, reason: "not six digits" };
+  const c = Buffer.from(code.trim());
+  const cur = stepOf(now);
+  let offset = null;
+  for (let d = -window; d <= window; d++) if (crypto.timingSafeEqual(Buffer.from(hotp(secretB32, cur + d)), c) && offset === null) offset = d;
+  return offset === null ? { ok: false, reason: "no match" } : { ok: true, offset };
+}
+
 export const otpauthUri = ({ secret, account, issuer }) =>
   `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(account)}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
