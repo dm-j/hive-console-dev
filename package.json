@@ -1,0 +1,8 @@
+{
+  "name": "hive-console-dev",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Hive management page: a login-protected web UI over a NanoClaw instance's ncl socket (no dependencies)",
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}
