@@ -26,15 +26,18 @@ async function world(opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "con-"));
   const credentialsFile = path.join(dir, "cred.json"), auditFile = path.join(dir, "audit.log"), socketPath = path.join(dir, "ncl.sock");
   const secret = createCredentials(credentialsFile, { user: "david", password: PW });
-  const calls = [];
+  const calls = [], frames = [], poolCeiling = { value: ["srv/tool", "srv/other"] };
   const host = net.createServer((c) => {
     let b = "";
     c.on("data", (d) => {
       b += d; const i = b.indexOf("\n"); if (i < 0) return;
-      const f = JSON.parse(b.slice(0, i)); calls.push(f.command);
+      const f = JSON.parse(b.slice(0, i)); calls.push(f.command); frames.push(f);
       const data = f.command === "groups-list" ? [{ id: "g1", name: "<img src=x onerror=alert(1)>", folder: "lumen", provider: "pi", secret_token: "NOPE" }]
         : f.command === "projected-show" ? { enabled: true, settings: { n: 12, cueTurns: 5, evil: "x" } }
-        : f.command === "shim-list" ? [{ shim_id: "srv/tool", tool_name: "srv_tool", env: { KEY: "secret" } }] : [];
+        : f.command === "shim-list" ? [{ shim_id: "srv/tool", tool_name: "srv_tool", state: "active", env_keys: ["KEY"], env: { KEY: "secret" } }]
+        : f.command === "shim-pool" ? { shims: ["srv/tool", "srv/other", "x/denied"], ceiling: poolCeiling.value, problems: [] }
+        : f.command === "groups-restart" ? { restarted: 1 }
+        : f.command.startsWith("shim-") ? { ok: true } : [];
       c.write(JSON.stringify({ id: f.id, ok: true, data }) + "\n");
     });
   });
@@ -59,7 +62,7 @@ async function world(opts = {}) {
     return { r, cookie: (r.headers["set-cookie"] ?? [""])[0].split(";")[0], csrf: r.body.csrf };
   };
   worlds.push(() => { srv.closeAllConnections?.(); srv.close(); host.close(); });
-  return { req, origin, login, code, calls, config, guard, sessions, secret, auditFile, credentialsFile, close: () => { srv.closeAllConnections?.(); srv.close(); host.close(); } };
+  return { req, origin, login, code, calls, frames, poolCeiling, config, guard, sessions, secret, auditFile, credentialsFile, close: () => { srv.closeAllConnections?.(); srv.close(); host.close(); } };
 }
 
 test("every response carries the security headers; static files are served; unknown hosts are refused", async () => {
@@ -130,9 +133,9 @@ test("the groups view shows only whitelisted fields, and nothing from NanoClaw i
   const g = r.body.groups[0];
   assert.deepEqual(Object.keys(g).sort(), ["folder", "id", "name", "projected", "provider", "shims"]);
   assert.deepEqual(g.projected, { enabled: true, settings: { n: 12, cueTurns: 5 } });          // "evil" dropped
-  assert.deepEqual(g.shims, [{ shim_id: "srv/tool", tool_name: "srv_tool" }]);                 // the shim's env is never sent
+  assert.deepEqual(g.shims, [{ shim_id: "srv/tool", tool_name: "srv_tool", state: "active" }]);                 // the shim's env is never sent
   assert.equal(JSON.stringify(r.body).includes("NOPE") || JSON.stringify(r.body).includes("secret"), false);
-  assert.deepEqual([...new Set(w.calls)].sort(), ["groups-list", "projected-show", "shim-list"]);
+  assert.deepEqual([...new Set(w.calls)].sort(), ["groups-list", "projected-show", "shim-list", "shim-pool"]);
   assert.ok(!fs.readFileSync(path.resolve("ui/app.js"), "utf8").match(/innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(/));
   w.close();
 });
@@ -190,5 +193,49 @@ test("edit mode: off by default; changes refused on the server; a fresh code tur
   assert.equal(replay.status, 401);
   assert.equal((await w.req("POST", "/api/edit/leave", { body: {}, headers: h })).status, 200);
   assert.equal((await w.req("POST", "/api/anything", { body: {}, headers: h })).status, 403);
+  assert.equal(verifyAudit(w.auditFile).ok, true);
+});
+
+async function editing(w, session) {
+  const { cookie, csrf } = session ?? await w.login();
+  const h = { ...w.origin, cookie, "x-csrf-token": csrf };
+  const next = hotp(loadCredentials(w.credentialsFile).totpSecret, Math.floor(NOW / 30000) + 1);
+  assert.equal((await w.req("POST", "/api/edit", { body: { code: next }, headers: h })).status, 200);
+  return { cookie, h };
+}
+
+test("shims: choices are the pool within the ceiling; changes only in edit mode; only checked ids reach NanoClaw; never env", async () => {
+  const w = await world();
+  const { cookie, csrf } = await w.login();
+  const ro = { ...w.origin, cookie, "x-csrf-token": csrf };
+  const view = await w.req("GET", "/api/groups", { headers: { cookie } });
+  assert.deepEqual(view.body.shimChoices.ids, ["srv/other", "srv/tool"]);                    // x/denied is in the pool but over the ceiling
+  assert.ok(!JSON.stringify(view.body).includes("secret") && !JSON.stringify(view.body).includes("env_keys"));
+  assert.equal(view.body.groups[0].shims[0].state, "active");
+  assert.equal((await w.req("POST", "/api/shims", { body: { group: "g1", shim: "srv/other", grant: true }, headers: ro })).status, 403);   // read-only
+  w.poolCeiling.value = null;                                                                  // no ceiling declared: fail closed, offer nothing
+  const none = await w.req("GET", "/api/groups", { headers: { cookie } });
+  assert.deepEqual(none.body.shimChoices.ids, []); assert.match(none.body.shimChoices.note, /ceiling/);
+  w.poolCeiling.value = ["srv/tool", "srv/other"];
+  assert.ok(!w.calls.includes("shim-grant"));
+
+  const e = await editing(w, { cookie, csrf });
+  const post = (body) => w.req("POST", "/api/shims", { body, headers: e.h });
+  assert.equal((await post({ group: "g1", shim: "srv/other", grant: true })).status, 200);
+  assert.deepEqual(w.frames.find((f) => f.command === "shim-grant").args, { group: "g1", shim: "srv/other" });   // exactly these two, no env
+  assert.equal((await post({ group: "g1", shim: "x/denied", grant: true })).status, 403);                        // over the ceiling: refused before NanoClaw
+  assert.equal(w.frames.filter((f) => f.command === "shim-grant").length, 1);
+  assert.equal((await post({ group: "nope", shim: "srv/other", grant: true })).status, 404);
+  assert.equal((await post({ group: "g1", shim: "../etc", grant: true })).status, 400);
+  assert.equal((await post({ group: "g1", shim: "srv/other", grant: "yes" })).status, 400);
+  assert.equal((await post({ group: "g1", shim: "srv/other", grant: true, env: { A: "b" } })).status, 200);        // extra fields are ignored, never forwarded
+  assert.ok(w.frames.filter((f) => f.command === "shim-grant").every((f) => !("env" in f.args)));
+  assert.equal((await post({ group: "g1", shim: "srv/tool", grant: false })).status, 200);
+  assert.ok(w.frames.some((f) => f.command === "shim-revoke" && f.args.shim === "srv/tool"));
+  const r = await w.req("POST", "/api/restart", { body: { group: "g1" }, headers: e.h });
+  assert.equal(r.status, 200); assert.equal(r.body.restarted, 1);
+  assert.equal((await w.req("POST", "/api/restart", { body: { group: "nope" }, headers: e.h })).status, 404);
+  const log = fs.readFileSync(w.auditFile, "utf8");
+  assert.match(log, /shim\.grant/); assert.match(log, /shim\.revoke/); assert.match(log, /group\.restart/); assert.doesNotMatch(log, /secret/);
   assert.equal(verifyAudit(w.auditFile).ok, true);
 });

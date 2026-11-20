@@ -22,3 +22,5 @@ ul { margin: .25rem 0 0; padding-left: 1.2rem; }
 .modebar { padding: .6rem .8rem; border: 1px solid var(--line, #888); border-radius: 6px; margin-bottom: 1rem; }
 .modebar.editing { border-color: #b36b00; background: rgba(255, 170, 0, .12); }
 .modebar form { display: inline-block; margin-left: .5rem; }
+
+.shim { display: block; margin: .25rem 0; }

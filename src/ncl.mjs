@@ -1,6 +1,7 @@
 // The page's only way to touch NanoClaw: the host's ncl socket, through an ALLOWLIST. The socket gives the caller host authority with no
 // group scoping, so nothing the browser sends is forwarded as it is: a command must be on the list, its arguments must be exactly the
-// listed ones, and each value must pass its check. Version 1 is read-only; the write commands are added one release at a time.
+// listed ones, and each value must pass its check. The write commands are added one release at a time (WRITE_ALLOW), and the server
+// only reaches them in edit mode.
 import net from "node:net";
 import crypto from "node:crypto";
 
@@ -22,6 +23,18 @@ export const READ_ALLOW = Object.freeze({
   "shim-pool": { args: {} },
 });
 
+const SHIM = /^[a-z0-9][a-z0-9_-]{0,31}\/[a-z0-9][a-z0-9_-]{0,31}$/;     // the fork's own shim id rule
+const shimId = (v) => typeof v === "string" && SHIM.test(v);
+export const isShimId = shimId;
+
+/** Changes. Never an `env` argument: a shim that needs credentials is granted by the operator, not from the page. */
+export const WRITE_ALLOW = Object.freeze({
+  "shim-grant": { args: { group: id, shim: shimId }, required: ["group", "shim"] },
+  "shim-revoke": { args: { group: id, shim: shimId }, required: ["group", "shim"] },
+  "groups-restart": { args: { id }, required: ["id"] },
+});
+export const ALL_ALLOW = Object.freeze({ ...READ_ALLOW, ...WRITE_ALLOW });
+
 export function checkCall(allow, command, args = {}) {
   const spec = Object.hasOwn(allow, command) ? allow[command] : undefined;
   if (!spec) throw new NclError("not-allowed", `command ${JSON.stringify(String(command).slice(0, 60))} is not available here`);
@@ -35,7 +48,7 @@ export function checkCall(allow, command, args = {}) {
   return { command, args: { ...args } };
 }
 
-export function createNcl({ socketPath, timeoutMs = 10_000, allow = READ_ALLOW, maxBytes = 4 * 1024 * 1024 }) {
+export function createNcl({ socketPath, timeoutMs = 10_000, allow = ALL_ALLOW, maxBytes = 4 * 1024 * 1024 }) {
   return {
     allow,
     async call(command, args = {}) {

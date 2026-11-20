@@ -52,3 +52,14 @@ test("a reply for another request, garbage, silence and a missing socket are all
   silent.close();
   await assert.rejects(createNcl({ socketPath: "/nonexistent/ncl.sock" }).call("groups-list"), (e) => e.code === "unreachable");
 });
+
+test("write commands: only the listed ones, with only the listed arguments (never env)", async () => {
+  const { ALL_ALLOW } = await import("../src/ncl.mjs");
+  assert.deepEqual(checkCall(ALL_ALLOW, "shim-grant", { group: "g1", shim: "srv/tool" }), { command: "shim-grant", args: { group: "g1", shim: "srv/tool" } });
+  assert.throws(() => checkCall(ALL_ALLOW, "shim-grant", { group: "g1", shim: "srv/tool", env: "{}" }), /not accepted/);
+  assert.throws(() => checkCall(ALL_ALLOW, "shim-grant", { group: "g1", shim: "Srv/Tool" }), /not acceptable/);
+  assert.throws(() => checkCall(ALL_ALLOW, "shim-grant", { group: "g1" }), /needs shim/);
+  assert.throws(() => checkCall(ALL_ALLOW, "groups-delete", { id: "g1" }), (e) => e.code === "not-allowed");
+  assert.throws(() => checkCall(ALL_ALLOW, "groups-config-update", { id: "g1" }), (e) => e.code === "not-allowed");
+  assert.throws(() => checkCall(READ_ALLOW, "shim-grant", { group: "g1", shim: "srv/tool" }), (e) => e.code === "not-allowed");
+});

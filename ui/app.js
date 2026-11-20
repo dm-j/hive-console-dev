@@ -32,7 +32,37 @@ function loginView(message = "") {
 
 function row(dt, dd) { return [el("dt", {}, dt), el("dd", {}, dd)]; }
 
-function groupCard(g) {
+let editing = false;
+function shimsBlock(g, choices, reload) {
+  const granted = new Map((Array.isArray(g.shims) ? g.shims : []).map((s) => [s.shim_id, s]));
+  const ids = [...new Set([...(choices.ids ?? []), ...granted.keys()])].sort();
+  const msg = el("p", { class: "muted", role: "status" });
+  const box = el("div", {});
+  if (!ids.length) box.append(el("span", { class: "muted" }, choices.note ?? "No shims are available to this deployment."));
+  for (const id of ids) {
+    const on = granted.has(id), allowed = (choices.ids ?? []).includes(id);
+    const cb = el("input", { type: "checkbox", checked: on, disabled: !editing || (!on && !allowed) });
+    cb.addEventListener("change", async () => {
+      cb.disabled = true;
+      const r = await api("/api/shims", { method: "POST", body: { group: g.id, shim: id, grant: cb.checked } });
+      msg.textContent = r.ok ? r.note : (r.error ?? "That did not work.");
+      if (!r.ok) cb.checked = !cb.checked;
+      cb.disabled = !editing;
+      if (r.ok) await reload();
+    });
+    const state = on && granted.get(id).state && granted.get(id).state !== "active" ? ` (${granted.get(id).state})` : "";
+    box.append(el("label", { class: "shim" }, cb, ` ${id}${state}${!on && !allowed ? " (not allowed here)" : ""}`));
+  }
+  const restart = el("button", { type: "button", disabled: !editing }, "Restart this agent's container");
+  restart.addEventListener("click", async () => {
+    if (!confirm("Restart this agent's running container? A reply in progress will be interrupted.")) return;
+    const r = await api("/api/restart", { method: "POST", body: { group: g.id } });
+    msg.textContent = r.ok ? `Restarted ${r.restarted} container(s).` : (r.error ?? "That did not work.");
+  });
+  return el("div", {}, box, el("div", {}, restart), msg);
+}
+
+function groupCard(g, choices, reload) {
   const dl = el("dl");
   dl.append(...row("Folder", g.folder ?? "-"), ...row("Provider", g.provider ?? "-"));
   const p = g.projected;
@@ -41,15 +71,13 @@ function groupCard(g) {
     dl.append(...row("Projected sessions", p.enabled ? "on" : "off"));
     for (const [k, v] of Object.entries(p.settings ?? {})) dl.append(...row(k, String(v)));
   }
-  const ul = el("ul");
-  if (Array.isArray(g.shims)) for (const s of g.shims) ul.append(el("li", {}, s.shim_id ?? s.tool_name ?? "(unnamed)"));
-  const shims = Array.isArray(g.shims) ? (g.shims.length ? ul : el("span", { class: "muted" }, "none")) : el("span", { class: "muted" }, "unavailable");
+  const shims = Array.isArray(g.shims) ? shimsBlock(g, choices, reload) : el("span", { class: "muted" }, "unavailable");
   return el("section", { class: "card" }, el("h2", {}, g.name ?? g.folder ?? g.id), el("div", { class: "muted" }, g.id), dl, el("h3", {}, "MCP shims"), shims);
 }
 
 let tick = null;
 // The mode bar: read-only by default; the button asks for a fresh authenticator code. The server is the real gate, this only shows state.
-function modeBar(me) {
+function modeBar(me, reload) {
   const bar = el("div", { class: "modebar" });
   const render = (edit) => {
     bar.replaceChildren();
@@ -73,7 +101,7 @@ function modeBar(me) {
       bar.append(el("span", {}, "Read-only. "), open, form);
     }
   };
-  const refresh = async () => { const s = await api("/api/session"); if (!s.authenticated) { loginView(); return; } render(s.edit); };
+  const refresh = async () => { const s = await api("/api/session"); if (!s.authenticated) { loginView(); return; } if (!!s.edit.active !== editing) { await reload(); return; } render(s.edit); };
   render(me.edit ?? { active: false, secondsLeft: 0 });
   clearInterval(tick); tick = setInterval(refresh, 30_000);
   return bar;
@@ -84,7 +112,9 @@ async function appView(me) {
   $("logout").hidden = false;
   const r = await api("/api/groups");
   if (!r.ok) { $("main").replaceChildren(el("p", { class: "error" }, r.status === 502 ? "NanoClaw is not answering." : "Could not load the groups.")); return; }
-  $("main").replaceChildren(modeBar(me), el("p", { class: "muted" }, "Settings you can change arrive in later releases."), ...r.groups.map(groupCard));
+  editing = !!me.edit?.active;
+  const reload = async () => { await appView(await api("/api/session")); };
+  $("main").replaceChildren(modeBar(me, reload), el("p", { class: "muted" }, "Shims can be changed in edit mode. Other settings arrive in later releases."), ...r.groups.map((g) => groupCard(g, r.shimChoices ?? {}, reload)));
 }
 
 async function start() {

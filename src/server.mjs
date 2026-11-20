@@ -6,7 +6,7 @@ import path from "node:path";
 import { verifyPassword } from "./auth/password.mjs";
 import { verifyTotp } from "./auth/totp.mjs";
 import { loadCredentials, saveCredentials } from "./credentials.mjs";
-import { NclError } from "./ncl.mjs";
+import { NclError, isShimId } from "./ncl.mjs";
 import { tail } from "./audit.mjs";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
@@ -49,6 +49,18 @@ export function createServer({ config, ncl, sessions, guard, audit, now = Date.n
     req.on("error", reject);
   });
 
+  // What the page may offer: the pool, limited by the deployment's ceiling (NanoClaw enforces the same on every grant).
+  async function shimChoices() {
+    try {
+      const p = await ncl.call("shim-pool");
+      const pool = Array.isArray(p?.shims) ? p.shims.filter((x) => typeof x === "string") : [];
+      if (p?.ceiling_error) return { ids: [], note: "The operator's shim ceiling could not be read." };
+      if (!Array.isArray(p?.ceiling)) return { ids: [], note: "No shim ceiling is declared for this deployment, so no shim can be switched on from here. The operator declares one." };
+      const ceil = new Set(p.ceiling);
+      return { ids: pool.filter((x) => isShimId(x) && ceil.has(x)).sort() };
+    } catch (e) { return { ids: [], note: "The shim pool is unavailable." }; }
+  }
+
   async function groupsView() {
     const groups = await ncl.call("groups-list");
     const out = [];
@@ -58,7 +70,7 @@ export function createServer({ config, ncl, sessions, guard, audit, now = Date.n
       const settle = async (p) => { try { return await p; } catch (e) { return { error: e instanceof NclError ? e.code : "error" }; } };
       const [proj, shims] = await Promise.all([settle(ncl.call("projected-show", { group: row.id })), settle(ncl.call("shim-list", { group: row.id }))]);
       row.projected = proj?.error ? proj : { enabled: !!proj?.enabled, settings: pick(proj?.settings ?? {}, ["n", "cueTurns", "keep", "retention", "ttlMs", "briefDeadlineMs"]) };
-      row.shims = Array.isArray(shims) ? shims.slice(0, 100).map((s) => pick(s, ["shim_id", "tool_name"])) : shims;
+      row.shims = Array.isArray(shims) ? shims.slice(0, 100).map((s) => pick(s, ["shim_id", "tool_name", "state"])) : shims;       // never env_keys or env
       out.push(row);
     }
     return out;
@@ -127,7 +139,32 @@ export function createServer({ config, ncl, sessions, guard, audit, now = Date.n
       // server, for every present and future change endpoint).
       if (!isGet && url.pathname !== "/api/logout" && !sessions.editActive(sid)) { audit.record("edit.refused", { user: sess.user, path: url.pathname }); return send(res, 403, { error: "Edit mode is off." }); }
 
-      if (url.pathname === "/api/groups" && isGet) return send(res, 200, { groups: await groupsView() });
+      if (url.pathname === "/api/groups" && isGet) return send(res, 200, { groups: await groupsView(), shimChoices: await shimChoices() });
+
+      // Changes (reached only in edit mode: the gate above). Every id is checked against what NanoClaw reports, not just its shape.
+      if (url.pathname === "/api/shims" && req.method === "POST") {
+        const b = await readJson(req);
+        if (typeof b.group !== "string" || !isShimId(b.shim) || typeof b.grant !== "boolean") return send(res, 400, { error: "group, shim and grant are needed" });
+        const groups = await ncl.call("groups-list");
+        if (!Array.isArray(groups) || !groups.some((g) => g?.id === b.group)) return send(res, 404, { error: "no such group" });
+        if (b.grant) {
+          if (!(await shimChoices()).ids.includes(b.shim)) return send(res, 403, { error: "That shim is not allowed here." });
+          await ncl.call("shim-grant", { group: b.group, shim: b.shim });
+        } else {
+          await ncl.call("shim-revoke", { group: b.group, shim: b.shim });
+        }
+        audit.record(b.grant ? "shim.grant" : "shim.revoke", { user: sess.user, group: b.group, shim: b.shim });
+        return send(res, 200, { ok: true, note: b.grant ? "Calls work at once; the agent's tool list updates when its container restarts." : "Calls stop at once." });
+      }
+      if (url.pathname === "/api/restart" && req.method === "POST") {
+        const b = await readJson(req);
+        if (typeof b.group !== "string") return send(res, 400, { error: "group is needed" });
+        const groups = await ncl.call("groups-list");
+        if (!Array.isArray(groups) || !groups.some((g) => g?.id === b.group)) return send(res, 404, { error: "no such group" });
+        const r = await ncl.call("groups-restart", { id: b.group });
+        audit.record("group.restart", { user: sess.user, group: b.group });
+        return send(res, 200, { ok: true, restarted: Number(r?.restarted ?? 0) });
+      }
       if (url.pathname === "/api/audit" && isGet) return send(res, 200, { events: tail(config.auditFile, 50).map((e) => pick(e, ["seq", "ts", "event", "user", "group"])) });
       return send(res, 404, { error: "not found" });
     } catch (e) {
