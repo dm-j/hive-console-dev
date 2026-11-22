@@ -130,7 +130,7 @@ export function createServer({ config, ncl, sessions, guard, audit, now = Date.n
         if (!t.ok) { guard.fail(); audit.record("edit.fail", { user: sess.user }); return send(res, 401, { error: "That code was not accepted. Wait for the next one." }); }
         guard.succeed();
         saveCredentials(config.credentialsFile, { ...cred, lastTotpStep: t.step });
-        sessions.markStepUp(sid); sessions.enterEdit(sid, editMs);
+        sessions.enterEdit(sid, editMs);
         audit.record("edit.enter", { user: sess.user, minutes: editMs / 60_000 });
         return send(res, 200, { ok: true, secondsLeft: Math.floor(editMs / 1000) });
       }

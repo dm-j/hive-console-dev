@@ -57,9 +57,6 @@ test("sessions: idle and absolute timeouts, csrf, step-up, cap, destroy", () => 
   const b = s.create("me"); t = 3900; s.get(b.id); t = 4800; s.get(b.id); t = 5600; s.get(b.id); t = 8100;
   assert.equal(s.get(b.id), null);                                            // absolute, even though it was active
   const c = s.create("me");
-  assert.ok(s.stepUpFresh(c.id, 1000)); t += 900;
-  s.get(c.id); t += 900;
-  assert.ok(!s.stepUpFresh(c.id, 1000)); s.markStepUp(c.id); assert.ok(s.stepUpFresh(c.id, 1000));
   const d = s.create("me"), e = s.create("me");                               // max 2: the oldest is dropped
   assert.equal(s.get(c.id), null); assert.ok(s.get(d.id) && s.get(e.id));
   s.destroy(d.id); assert.equal(s.get(d.id), null);

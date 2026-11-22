@@ -14,7 +14,7 @@ export class SessionStore {
     this.sweep();
     while (this.map.size >= this.max) this.map.delete(this.map.keys().next().value);       // the oldest goes
     const id = b64u(32), t = this.now();
-    this.map.set(sha(id), { user, csrf: b64u(24), created: t, seen: t, stepUp: t, editUntil: 0 });
+    this.map.set(sha(id), { user, csrf: b64u(24), created: t, seen: t, editUntil: 0 });
     return { id, csrf: this.map.get(sha(id)).csrf };
   }
   get(id) {
@@ -23,7 +23,7 @@ export class SessionStore {
     if (!s) return null;
     if (t - s.seen > this.idleMs || t - s.created > this.absoluteMs) { this.map.delete(k); return null; }
     s.seen = t;
-    return { user: s.user, csrf: s.csrf, stepUp: s.stepUp, editLeftMs: Math.max(0, s.editUntil - t) };
+    return { user: s.user, csrf: s.csrf, editLeftMs: Math.max(0, s.editUntil - t) };
   }
   /** Constant-time CSRF check against the session's token. */
   csrfOk(id, token) {
@@ -32,8 +32,6 @@ export class SessionStore {
     const a = Buffer.from(s.csrf), b = Buffer.from(token);
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
-  markStepUp(id) { const s = this.map.get(sha(id)); if (s) s.stepUp = this.now(); }
-  stepUpFresh(id, maxAgeMs = 5 * 60_000) { const s = this.get(id); return !!s && this.now() - s.stepUp <= maxAgeMs; }
   /** Edit mode: off by default, switched on for a limited time after the second factor was shown again, off again on expiry or request. */
   enterEdit(id, ttlMs) { const s = this.map.get(sha(id)); if (s) s.editUntil = this.now() + ttlMs; }
   leaveEdit(id) { const s = this.map.get(sha(id)); if (s) s.editUntil = 0; }
